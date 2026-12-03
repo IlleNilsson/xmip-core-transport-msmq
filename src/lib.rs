@@ -39,6 +39,8 @@
 //! technology with it.
 
 #[cfg(feature = "default")]
+pub mod composed;
+#[cfg(feature = "default")]
 mod configured;
 #[cfg(feature = "declaration")]
 pub mod declaration;
@@ -52,7 +54,7 @@ mod queue;
 #[cfg(feature = "default")]
 use std::net::TcpListener;
 #[cfg(feature = "default")]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 #[cfg(feature = "default")]
 use std::time::Duration;
 
@@ -65,9 +67,9 @@ use http::inbound::{Heard, Inbound};
 #[cfg(feature = "default")]
 use http::server;
 #[cfg(feature = "default")]
-use net::http::{Request, Response};
+use net::Endpoint;
 #[cfg(feature = "default")]
-use net::{Endpoint, ceiling};
+use net::http::{Request, Response};
 #[cfg(feature = "default")]
 pub use queue::queue_url;
 #[cfg(feature = "default")]
@@ -174,38 +176,6 @@ impl MsmqTransport {
             (taken.map(|taken| sender.taken(taken)), response)
         })?
     }
-
-    /// The POST that carries `bytes` to the queue at `url`, its message id
-    /// `uuid:<key>@<host>` where there is a key, the same on every attempt,
-    /// and `uuid:<n>@<host>` by this transport's count where there is none.
-    ///
-    /// # Errors
-    /// Where the Stream is over the [`ceiling`].
-    pub fn compose(&self, url: &str, bytes: &[u8], key: Option<&str>) -> Result<Request> {
-        ceiling::within(bytes.len(), ceiling(), "one MSMQ message carries")?;
-        let n = self.next.fetch_add(1, Ordering::Relaxed);
-        let id = match key {
-            Some(key) => format!("uuid:{key}@{}", self.host),
-            None => format!("uuid:{n}@{}", self.host),
-        };
-        let body_id = format!("body{n}@{}", self.host);
-        let envelope = Envelope::new(&id, url, &body_id, now());
-        let parts = [
-            mime::part(
-                "text/xml",
-                &format!("envelope{n}@{}", self.host),
-                envelope::compose(&envelope).as_bytes(),
-            ),
-            mime::part("application/octet-stream", &body_id, bytes),
-        ];
-        let endpoint = Endpoint::parse(url)?;
-        Ok(Request::new("POST", endpoint.path())
-            .header("Host", &endpoint.authority())
-            .header("Content-Type", &mime::content_type(BOUNDARY))
-            .header("SOAPAction", "\"MSMQMessage\"")
-            .header("Proxy-Accept", "NonInteractiveClient")
-            .body(&codec::mime::write(BOUNDARY, &parts)))
-    }
 }
 
 /// The Stream a request carries, with the queue and id it carries it under.
@@ -304,29 +274,35 @@ impl Transport for MsmqTransport {
     }
 
     fn sending(&self) -> transport::Sending {
-        transport::Sending::Gathered("one MSMQ message carries the whole body")
+        transport::Sending::Streamed(
+            "the attachment is written as it is read, between the envelope and the boundary",
+        )
     }
 
-    /// POST the bytes as one message to the queue the target names.
-    /// The key goes in the SRMP envelope's message id, `uuid:<key>@<host>`,
-    /// by which the receiving queue manager tells a message sent again from
-    /// one it holds.
+    /// POST the Message as one message to the queue the target names, its
+    /// attachment written as it is read. The key goes in the SRMP
+    /// envelope's message id, `uuid:<key>@<host>`, by which the receiving
+    /// queue manager tells a message sent again from one it holds.
     fn send_from(&self, target: &str, outgoing: transport::Outgoing<'_>) -> Result<()> {
-        let bytes: &[u8] = &outgoing.gather()?;
-        self.post(target, bytes, outgoing.key())
+        self.post(target, &outgoing)
     }
 }
 
 #[cfg(feature = "default")]
 impl MsmqTransport {
     /// The one send: one message posted to the queue `target` names.
-    fn post(&self, target: &str, bytes: &[u8], key: Option<&str>) -> Result<()> {
+    fn post(&self, target: &str, outgoing: &transport::Outgoing<'_>) -> Result<()> {
         let url = queue_url(target)?;
-        let request = self.compose(&url, bytes, key)?;
+        let composed = self.compose(&url, outgoing.len(), outgoing.key())?;
         let endpoint = Endpoint::parse(&url)?;
-        let response =
-            self.connections
-                .exchange(&endpoint, self.timeout, Offer::Http11, &request)?;
+        let (request, body) = (&composed.request, composed.body(outgoing));
+        let response = self.connections.exchange_from(
+            &endpoint,
+            self.timeout,
+            Offer::Http11,
+            request,
+            &body,
+        )?;
         if (200..300).contains(&response.status) {
             Ok(())
         } else {
@@ -393,6 +369,15 @@ mod tests {
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    /// The POST `near` composes around `bytes`, its body whole, as it
+    /// travels.
+    fn composed(near: &MsmqTransport, url: &str, bytes: &[u8]) -> Result<Request> {
+        let composed = near.compose(url, bytes.len(), None)?;
+        let mut request = composed.request;
+        request.body = [&composed.before[..], bytes, &composed.after[..]].concat();
+        Ok(request)
     }
 
     #[test]
@@ -532,9 +517,7 @@ mod tests {
     #[test]
     fn an_envelope_that_is_not_utf_8_is_refused_and_never_read_lossily() {
         let near = MsmqTransport::new("127.0.0.1:0", "node-a");
-        let mut request = near
-            .compose("http://node-b/msmq/orders", b"\xff", None)
-            .expect("composed");
+        let mut request = composed(&near, "http://node-b/msmq/orders", b"\xff").expect("composed");
         let at = request
             .body
             .windows(8)
@@ -584,9 +567,8 @@ mod tests {
         }
         assert!(queue_url("msmqs://node-b").is_err(), "no queue");
         let near = MsmqTransport::new("127.0.0.1:0", "node-a");
-        let request = near
-            .compose("https://node-b:8443/msmq/orders", b"fits", None)
-            .expect("composed");
+        let request =
+            composed(&near, "https://node-b:8443/msmq/orders", b"fits").expect("composed");
         assert_eq!(request.header_value("Host"), Some("node-b:8443"));
         assert_eq!(request.path, "/msmq/orders");
     }
@@ -649,15 +631,12 @@ mod tests {
     #[test]
     fn a_stream_over_the_ceiling_is_refused_before_a_request_is_formed() {
         let near = MsmqTransport::new("127.0.0.1:0", "node-a");
-        let over = vec![0u8; ceiling() + 1];
         let error = near
-            .compose("http://node-b/msmq/orders", &over, None)
+            .compose("http://node-b/msmq/orders", ceiling() + 1, None)
             .expect_err("over");
         assert!(!error.retryable);
         assert!(error.message.contains("4194304"), "{error}");
-        let request = near
-            .compose("http://node-b/msmq/orders", b"fits", None)
-            .expect("fits");
+        let request = composed(&near, "http://node-b/msmq/orders", b"fits").expect("fits");
         assert_eq!(request.header_value("Host"), Some("node-b"));
         assert_eq!(request.path, "/msmq/orders");
         assert_eq!(near.name(), "msmq");

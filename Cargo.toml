@@ -28,6 +28,14 @@ http = { workspace = true, optional = true }
 # (`net::Endpoint`): the one codec every technology riding on HTTP calls.
 net = { workspace = true, optional = true }
 
+[dev-dependencies]
+# The far end a Message at MSMQ's ceiling is posted to and digested at, and
+# the Message made as it is read, what the process held counted
+# (`http::fixture::sent`, `transport::made`; open problem 38): test support,
+# never a production build (ADR-0044).
+http = { workspace = true, features = ["test-support"] }
+transport = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true
 

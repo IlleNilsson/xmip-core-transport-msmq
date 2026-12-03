@@ -22,10 +22,20 @@ pub fn content_type(boundary: &str) -> String {
 /// One part as SRMP writes it: its type, its content id and its length.
 #[must_use]
 pub fn part(content_type: &str, content_id: &str, bytes: &[u8]) -> Part {
-    Part::new(bytes)
+    let mut part = attached(content_type, content_id, bytes.len());
+    part.body = bytes.to_vec();
+    part
+}
+
+/// A part's headers as SRMP writes them, of a body of `length` bytes
+/// written after them as a Stream is read: the attachment of a Message,
+/// never held (open problem 38, 2026-12-02).
+#[must_use]
+pub fn attached(content_type: &str, content_id: &str, length: usize) -> Part {
+    Part::new(Vec::new())
         .header("Content-Type", content_type)
         .header("Content-Id", &format!("<{content_id}>"))
-        .header("Content-Length", &bytes.len().to_string())
+        .header("Content-Length", &length.to_string())
 }
 
 /// The parts of an SRMP body under `boundary`.
