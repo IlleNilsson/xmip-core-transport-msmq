@@ -1,8 +1,8 @@
 # xmip-core-transport-msmq
 
-MSMQ transport: one message is one Stream, carried as an SRMP envelope with its body attached over the HTTP transport MSMQ uses between machines. A technology of [xmip-core-transport](https://github.com/IlleNilsson/xmip-core-transport).
+MSMQ transport: one message is one Stream, carried as an SRMP envelope with its body attached over the HTTP transport MSMQ uses between machines. A technology of [xmip-core-transport](https://github.com/xmip-io/xmip-core-transport).
 
-A queue's target is read by `net::Target` in [xmip-core-library-net](https://github.com/IlleNilsson/xmip-core-library-net) under the schemes this technology declares; `DIRECT=` is MSMQ's own and is taken off first. Until 2026-09-28 each form was matched by hand.
+A queue's target is read by `net::Target` in [xmip-core-library-net](https://github.com/xmip-io/xmip-core-library-net) under the schemes this technology declares; `DIRECT=` is MSMQ's own and is taken off first. Until 2026-09-28 each form was matched by hand.
 
 ## Targets and HTTPS
 
@@ -34,4 +34,4 @@ What a Location of this technology is configured with is two `const`s in its `de
 ## Verification
 
 The included workflow is manual-only and calls the versioned shared workflow at
-`IlleNilsson/.github@v1`.
+`xmip-io/.github@v1`.
